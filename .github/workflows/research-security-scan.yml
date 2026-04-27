@@ -1,0 +1,74 @@
+name: Research Security Scan
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout scan tooling
+        uses: actions/checkout@v4
+        with:
+          repository: AutomatedSecurity/Research
+          path: research-tools
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install Python dependencies
+        run: pip install --upgrade 'openai>=1.0'
+
+      - name: Prepare LLM env file
+        run: |
+          if [ -z "${{ secrets.OPENAI_API_KEY }}" ]; then
+            echo "OPENAI_API_KEY secret is not configured for this repository."
+            echo "Add OPENAI_API_KEY in repo secrets to enable LLM + prioritization."
+            exit 1
+          fi
+          echo "OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}" > research-tools/experiment/.env
+
+      - name: Run full scan with LLM
+        run: |
+          python3 research-tools/experiment/run_pipeline.py "." \
+            --fanin-engine heuristic \
+            --vuln-engine heuristic \
+            --entry-prefix "app/routes" \
+            --top 50 \
+            --vuln-top 100 \
+            --llm-max-files 120 \
+            --llm-max-chars 4000 \
+            --output-dir "research-tools/experiment/runs/nodegoat-pr-${{ github.event.pull_request.number || github.run_number }}"
+
+      - name: Generate HTML report
+        run: |
+          RUN_DIR="research-tools/experiment/runs/nodegoat-pr-${{ github.event.pull_request.number || github.run_number }}"
+          python3 research-tools/experiment/generate_report.py "$RUN_DIR" "$RUN_DIR/report.html"
+
+      - name: Upload scan report
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodegoat-scan-report-${{ github.run_number }}
+          path: research-tools/experiment/runs/nodegoat-pr-${{ github.event.pull_request.number || github.run_number }}/report.html
+          retention-days: 14
+
+      - name: Upload full scan outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodegoat-scan-full-${{ github.run_number }}
+          path: research-tools/experiment/runs/nodegoat-pr-${{ github.event.pull_request.number || github.run_number }}/
+          retention-days: 14
